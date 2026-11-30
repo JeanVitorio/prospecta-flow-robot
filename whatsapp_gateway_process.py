@@ -104,6 +104,12 @@ class GatewayWhatsApp:
         self.parar()
         return False
 
+    def esta_ativo(self) -> bool:
+        """Confere se o serviço continua de pé e respondendo."""
+        if self.processo is None or self.processo.poll() is not None:
+            return False
+        return self._saudavel()
+
     def parar(self) -> None:
         if self.processo and self.processo.poll() is None:
             self.processo.terminate()

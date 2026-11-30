@@ -9,11 +9,14 @@ from runner_remoto import RunnerRemoto
 
 
 class RunnerRemotoTest(unittest.TestCase):
-    def _runner(self) -> RunnerRemoto:
+    def _runner(self, gateway_ativo: bool = False) -> RunnerRemoto:
         runner = RunnerRemoto.__new__(RunnerRemoto)
         runner.runner_id = "runner-1"
-        runner.gateway_ativo = False
+        runner.gateway_ativo = gateway_ativo
         runner.processos = MagicMock()
+        runner.gateway = MagicMock()
+        runner.gateway.esta_ativo.return_value = gateway_ativo
+        runner.gateway.iniciar.return_value = gateway_ativo
         runner._requisicoes_confirmadas = set()
         return runner
 
@@ -44,6 +47,7 @@ class RunnerRemotoTest(unittest.TestCase):
         runner.processos.iniciar_mensagens.assert_not_called()
         confirmar.assert_called_once_with("bot-meta", "req-meta")
 
+    @patch("runner_remoto.message_repository.atualizar_sessao")
     @patch("runner_remoto.message_repository.confirmar_comando")
     @patch("runner_remoto.message_repository.carregar_config")
     @patch("runner_remoto.message_repository.listar_comandos_runner")
@@ -52,6 +56,7 @@ class RunnerRemotoTest(unittest.TestCase):
         listar: MagicMock,
         carregar: MagicMock,
         confirmar: MagicMock,
+        atualizar_sessao: MagicMock,
     ) -> None:
         listar.return_value = [
             {
@@ -63,6 +68,7 @@ class RunnerRemotoTest(unittest.TestCase):
         carregar.return_value = {
             "slug": "campanha-web",
             "provider": "whatsapp_web",
+            "whatsapp_session_id": "sessao-web",
         }
         runner = self._runner()
 
@@ -70,6 +76,78 @@ class RunnerRemotoTest(unittest.TestCase):
 
         runner.processos.iniciar_mensagens.assert_not_called()
         confirmar.assert_not_called()
+        # Sem o serviço, a tela precisa dizer o motivo em vez de esperar o QR.
+        destino, dados = atualizar_sessao.call_args.args
+        self.assertEqual(destino, "sessao-web")
+        self.assertEqual(dados["status"], "error")
+        self.assertIn("serviço de WhatsApp", dados["last_error"])
+
+    @patch("runner_remoto.message_repository.atualizar_sessao")
+    @patch("runner_remoto.message_repository.confirmar_comando")
+    @patch("runner_remoto.message_repository.carregar_config")
+    @patch("runner_remoto.message_repository.listar_comandos_runner")
+    def test_web_com_gateway_inicia_e_confirma(
+        self,
+        listar: MagicMock,
+        carregar: MagicMock,
+        confirmar: MagicMock,
+        atualizar_sessao: MagicMock,
+    ) -> None:
+        listar.return_value = [
+            {
+                "bot_id": "bot-web",
+                "request_id": "req-web",
+                "command": "rodando",
+            }
+        ]
+        carregar.return_value = {
+            "slug": "campanha-web",
+            "provider": "whatsapp_web",
+            "whatsapp_session_id": "sessao-web",
+        }
+        runner = self._runner(gateway_ativo=True)
+
+        runner._processar_comandos_mensagens()
+
+        runner.processos.iniciar_mensagens.assert_called_once_with("campanha-web")
+        confirmar.assert_called_once_with("bot-web", "req-web")
+        self.assertEqual(
+            atualizar_sessao.call_args.args[1]["status"], "connecting"
+        )
+
+    @patch("runner_remoto.message_repository.atualizar_sessao")
+    @patch("runner_remoto.message_repository.confirmar_comando")
+    @patch("runner_remoto.message_repository.carregar_config")
+    @patch("runner_remoto.message_repository.listar_comandos_runner")
+    def test_gateway_caido_e_religado_antes_de_iniciar(
+        self,
+        listar: MagicMock,
+        carregar: MagicMock,
+        confirmar: MagicMock,
+        _atualizar_sessao: MagicMock,
+    ) -> None:
+        listar.return_value = [
+            {
+                "bot_id": "bot-web",
+                "request_id": "req-web",
+                "command": "rodando",
+            }
+        ]
+        carregar.return_value = {
+            "slug": "campanha-web",
+            "provider": "whatsapp_web",
+            "whatsapp_session_id": "sessao-web",
+        }
+        runner = self._runner(gateway_ativo=True)
+        # O serviço caiu depois da abertura do aplicativo.
+        runner.gateway.esta_ativo.return_value = False
+        runner.gateway.iniciar.return_value = True
+
+        runner._processar_comandos_mensagens()
+
+        runner.gateway.iniciar.assert_called_once_with()
+        runner.processos.iniciar_mensagens.assert_called_once_with("campanha-web")
+        confirmar.assert_called_once_with("bot-web", "req-web")
 
 
 if __name__ == "__main__":

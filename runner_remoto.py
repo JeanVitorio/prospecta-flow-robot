@@ -75,6 +75,7 @@ class RunnerRemoto:
                     self._etapa(self._atualizar_identidade)
                     # Cada etapa é isolada: uma tabela sem acesso não pode
                     # impedir as demais etapas nem as atualizações.
+                    self._etapa(self._garantir_gateway)
                     self._etapa(self._processar_comandos)
                     self._etapa(self._processar_comandos_mensagens)
                     self.processos.limpar_finalizados()
@@ -93,6 +94,8 @@ class RunnerRemoto:
                         return
                 except bot_repository.ErroPersistencia as erro:
                     LOG.warning("Supabase indisponível; nova tentativa em breve: %s", erro)
+                except Exception:
+                    LOG.exception("Ciclo do executor falhou; tentando de novo.")
                 time.sleep(intervalo)
         except KeyboardInterrupt:
             LOG.info("Encerramento do executor solicitado.")
@@ -120,6 +123,11 @@ class RunnerRemoto:
         except bot_repository.ErroPersistencia as erro:
             LOG.warning("Supabase indisponível; nova tentativa em breve: %s", erro)
             return False
+        except Exception:
+            # Uma etapa com defeito não pode encerrar o executor: sem isso o PC
+            # continua online no painel enquanto nenhum comando é atendido.
+            LOG.exception("Etapa do executor falhou; o ciclo continua.")
+            return False
 
     def _atualizar_identidade(self) -> None:
         usuario_id = usuario_sessao()
@@ -137,16 +145,20 @@ class RunnerRemoto:
             comando = str(controle.get("command", "")).casefold()
             if not bot_id or not requisicao:
                 continue
-            config = bot_config.carregar_config(bot_id)
-            if not config:
-                continue
-            if comando == "rodando":
-                self.processos.iniciar(
-                    config["slug"], registrar_comando=False
-                )
-            if requisicao not in self._requisicoes_confirmadas:
-                bot_repository.confirmar_comando(bot_id, requisicao)
-                self._requisicoes_confirmadas.add(requisicao)
+            try:
+                config = bot_config.carregar_config(bot_id)
+                if not config:
+                    continue
+                if comando == "rodando":
+                    self.processos.iniciar(
+                        config["slug"], registrar_comando=False
+                    )
+                if requisicao not in self._requisicoes_confirmadas:
+                    bot_repository.confirmar_comando(bot_id, requisicao)
+                    self._requisicoes_confirmadas.add(requisicao)
+            except Exception:
+                # Um agente com defeito não impede os outros de iniciar.
+                LOG.exception("Comando do agente %s não pôde ser atendido.", bot_id)
 
     def _processar_comandos_mensagens(self) -> None:
         for controle in message_repository.listar_comandos_runner(
@@ -159,28 +171,87 @@ class RunnerRemoto:
                 continue
             if requisicao in self._requisicoes_confirmadas:
                 continue
-            config = message_repository.carregar_config(bot_id)
-            if not config:
-                message_repository.confirmar_comando(bot_id, requisicao)
-                self._requisicoes_confirmadas.add(requisicao)
-                continue
-            provider = message_repository.obter_provider(config)
-            if provider not in message_repository.PROVIDERS_SUPORTADOS:
-                LOG.error(
-                    "Comando de mensagens ignorado: provider não suportado."
+            try:
+                self._atender_comando_mensagens(bot_id, requisicao, comando)
+            except Exception:
+                LOG.exception(
+                    "Comando do agente de WhatsApp %s não pôde ser atendido.",
+                    bot_id,
                 )
-                message_repository.confirmar_comando(bot_id, requisicao)
-                self._requisicoes_confirmadas.add(requisicao)
-                continue
-            if (
-                provider == message_repository.PROVIDER_WHATSAPP_WEB
-                and not self.gateway_ativo
-            ):
-                continue
-            if comando == "rodando":
-                self.processos.iniciar_mensagens(str(config["slug"]))
+
+    def _atender_comando_mensagens(
+        self, bot_id: str, requisicao: str, comando: str
+    ) -> None:
+        config = message_repository.carregar_config(bot_id)
+        if not config:
             message_repository.confirmar_comando(bot_id, requisicao)
             self._requisicoes_confirmadas.add(requisicao)
+            return
+        session_id = str(config.get("whatsapp_session_id") or "")
+        provider = message_repository.obter_provider(config)
+        if provider not in message_repository.PROVIDERS_SUPORTADOS:
+            LOG.error("Comando de mensagens ignorado: provider não suportado.")
+            self._relatar_sessao(
+                session_id, "Transporte de WhatsApp não suportado neste aplicativo."
+            )
+            message_repository.confirmar_comando(bot_id, requisicao)
+            self._requisicoes_confirmadas.add(requisicao)
+            return
+        if provider == message_repository.PROVIDER_WHATSAPP_WEB:
+            # O serviço pode ter caído depois da abertura: sem religar aqui, o
+            # QR Code nunca aparece e a tela fica esperando sem explicação.
+            self._garantir_gateway()
+            if not self.gateway_ativo:
+                self._relatar_sessao(
+                    session_id,
+                    "O serviço de WhatsApp não abriu neste computador. "
+                    "Feche e abra o LeadFlow novamente.",
+                )
+                return
+        if comando == "rodando":
+            self.processos.iniciar_mensagens(str(config["slug"]))
+            if session_id:
+                self._anunciar_conexao(session_id)
+        message_repository.confirmar_comando(bot_id, requisicao)
+        self._requisicoes_confirmadas.add(requisicao)
+
+    def _garantir_gateway(self) -> None:
+        """Mantém o serviço do WhatsApp de pé entre um comando e outro."""
+        if self.gateway_ativo and self.gateway.esta_ativo():
+            return
+        self.gateway.parar()
+        self.gateway_ativo = self.gateway.iniciar()
+
+    def _anunciar_conexao(self, session_id: str) -> None:
+        """Mostra na Web que o pedido chegou, antes do QR Code aparecer."""
+        try:
+            message_repository.atualizar_sessao(
+                session_id,
+                {
+                    "status": "connecting",
+                    "runner_id": self.runner_id,
+                    "last_error": None,
+                },
+            )
+        except bot_repository.ErroPersistencia as erro:
+            LOG.warning("Estado inicial da sessão não registrado: %s", erro)
+
+    def _relatar_sessao(self, session_id: str, mensagem: str) -> None:
+        """Leva o motivo da falha para a tela, em vez de deixar o usuário esperando."""
+        LOG.error("%s", mensagem)
+        if not session_id:
+            return
+        try:
+            message_repository.atualizar_sessao(
+                session_id,
+                {
+                    "status": "error",
+                    "runner_id": self.runner_id,
+                    "last_error": mensagem[:500],
+                },
+            )
+        except bot_repository.ErroPersistencia as erro:
+            LOG.warning("Falha da sessão não registrada: %s", erro)
 
     def _registrar(self, status: str) -> None:
         metadata: dict[str, Any] = {
