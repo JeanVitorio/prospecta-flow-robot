@@ -139,9 +139,16 @@ class MensageiroWhatsApp:
         delivery_id = int(lead["delivery_id"])
         claim_token = str(lead["claim_token"])
         self._runtime("running", current_lead_id=lead["lead_id"])
-        mensagem = renderizar_mensagem(
-            str(self.config["message_template"]), lead
-        )
+        try:
+            mensagem = renderizar_mensagem(
+                str(self.config["message_template"]), lead
+            )
+        except SiteModeloAusente:
+            repositorio.finalizar_entrega(
+                delivery_id, claim_token, "failed", "site_modelo_ausente"
+            )
+            self._runtime("running", current_lead_id=None)
+            return
         try:
             resposta = self.gateway.enviar(
                 self.session_id, str(lead["phone"]), mensagem
@@ -317,11 +324,21 @@ def _mensagem_erro(erro: Exception) -> str:
     return mensagem[:500]
 
 
+class SiteModeloAusente(RuntimeError):
+    """A mensagem pede o site modelo e este lead ainda não tem o link."""
+
+
 def renderizar_mensagem(modelo: str, lead: dict[str, Any]) -> str:
+    site = str(lead.get("model_site_url") or "").strip()
+    if "{site_modelo}" in modelo and not site:
+        raise SiteModeloAusente(
+            "O lead não tem site modelo para incluir na mensagem."
+        )
     valores = {
         "nome": str(lead.get("name") or ""),
         "empresa": str(lead.get("company") or ""),
         "nicho": str(lead.get("niche") or ""),
+        "site_modelo": site,
     }
     mensagem = modelo
     for chave, valor in valores.items():
