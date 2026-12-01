@@ -16,6 +16,7 @@ import bot_repository
 import message_repository
 from atualizador import Atualizador
 from app_session import usuario_sessao
+from execucao_bot import bloquear_energia, liberar_energia
 from painel_processos import GerenciadorProcessos
 from whatsapp_gateway_process import GatewayWhatsApp
 
@@ -63,6 +64,9 @@ class RunnerRemoto:
     def executar(self) -> None:
         os.environ["PROSPECTA_RUNNER_ID"] = self.runner_id
         os.environ["PROSPECTA_RUNNER_ENV"] = self.ambiente
+        # O executor é quem trabalha sozinho: enquanto ele estiver de pé, o
+        # computador não pode suspender e parar os agentes no meio.
+        bloquear_energia(manter_tela=False)
         self.gateway_ativo = self.gateway.iniciar()
         parar_heartbeat = threading.Event()
         threading.Thread(
@@ -75,6 +79,9 @@ class RunnerRemoto:
             while True:
                 intervalo = 10
                 try:
+                    # Reafirma a trava: um pedido de suspensão do Windows
+                    # pode limpar o estado desta thread.
+                    bloquear_energia(manter_tela=False)
                     self._etapa(self._atualizar_identidade)
                     # Cada etapa é isolada: uma tabela sem acesso não pode
                     # impedir as demais etapas nem as atualizações.
@@ -105,6 +112,7 @@ class RunnerRemoto:
         finally:
             parar_heartbeat.set()
             self.gateway.parar()
+            liberar_energia()
             try:
                 self._registrar("offline")
             except bot_repository.ErroPersistencia:

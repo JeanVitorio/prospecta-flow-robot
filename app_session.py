@@ -7,6 +7,7 @@ import base64
 import json
 import os
 import tempfile
+import time
 from ctypes import wintypes
 from typing import Any
 from urllib.parse import urlsplit
@@ -98,15 +99,29 @@ def remover_sessao() -> None:
 
 def usuario_sessao() -> str | None:
     sessao = carregar_sessao()
-    token = str(sessao.get("access_token", "")) if sessao else ""
+    dados = _conteudo_token(str(sessao.get("access_token", "")) if sessao else "")
+    usuario = dados.get("sub")
+    return str(usuario) if usuario else None
+
+
+def segundos_restantes(access_token: str) -> int:
+    """Quanto tempo o acesso ainda vale, em segundos (0 quando vencido)."""
+    expira = _conteudo_token(access_token).get("exp")
+    try:
+        restante = int(expira) - int(time.time())
+    except (TypeError, ValueError):
+        return 0
+    return max(0, restante)
+
+
+def _conteudo_token(token: str) -> dict[str, Any]:
     try:
         payload = token.split(".")[1]
         payload += "=" * (-len(payload) % 4)
         dados = json.loads(base64.urlsafe_b64decode(payload))
-        usuario = dados.get("sub")
-        return str(usuario) if usuario else None
     except (IndexError, ValueError, json.JSONDecodeError):
-        return None
+        return {}
+    return dados if isinstance(dados, dict) else {}
 
 
 def _blob(dados: bytes) -> tuple[_DataBlob, Any]:

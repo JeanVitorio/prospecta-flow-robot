@@ -387,12 +387,23 @@ class ControleExecucao:
             time.sleep(min(0.5, max(0.0, fim - time.monotonic())))
 
 
-def bloquear_energia() -> None:
-    """Impede suspensão do Windows durante uma execução ativa."""
-    if os.name == "nt":
-        ctypes.windll.kernel32.SetThreadExecutionState(
-            0x80000000 | 0x00000001 | 0x00000002
-        )
+def bloquear_energia(manter_tela: bool = True) -> None:
+    """Impede suspensão do Windows durante uma execução ativa.
+
+    Com manter_tela desligado o monitor pode apagar, mas o computador segue
+    acordado: é o que o executor precisa para trabalhar sozinho à noite.
+    """
+    if os.name != "nt":
+        return
+    continuo = 0x80000000
+    sistema = 0x00000001
+    tela = 0x00000002
+    away = 0x00000040
+    estado = continuo | sistema | (tela if manter_tela else 0)
+    # away mode mantém o trabalho mesmo com a máquina "dormindo" na tela;
+    # onde não existe, o Windows recusa e usamos o modo simples.
+    if not ctypes.windll.kernel32.SetThreadExecutionState(estado | away):
+        ctypes.windll.kernel32.SetThreadExecutionState(estado)
 
 
 def liberar_energia() -> None:

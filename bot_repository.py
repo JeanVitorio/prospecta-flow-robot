@@ -7,7 +7,7 @@ import threading
 from typing import Any
 
 from app_paths import env_path
-from app_session import carregar_sessao, salvar_sessao
+from app_session import carregar_sessao, salvar_sessao, segundos_restantes
 from dotenv import load_dotenv
 
 
@@ -21,6 +21,8 @@ class ConflitoVersao(ErroPersistencia):
 
 _cliente: Any | None = None
 _cliente_lock = threading.Lock()
+# Margem para renovar o acesso antes do vencimento, em segundos.
+MARGEM_RENOVACAO = 300
 
 _COLUNAS_PARA_APP = {
     "name": "nome",
@@ -47,11 +49,14 @@ _APP_PARA_COLUNAS = {valor: chave for chave, valor in _COLUNAS_PARA_APP.items()}
 
 
 def obter_cliente() -> Any:
-    """Cria o cliente somente no primeiro acesso."""
+    """Cria o cliente no primeiro acesso e o renova antes de vencer."""
     global _cliente
-    if _cliente is not None:
+    if _cliente is not None and not _sessao_vencendo():
         return _cliente
     with _cliente_lock:
+        if _cliente is not None and _sessao_vencendo():
+            # Renovar antes de a chamada falhar evita o agente parar por 401.
+            _cliente = None
         if _cliente is not None:
             return _cliente
         load_dotenv(env_path(), override=False)
@@ -110,29 +115,52 @@ def _conectar_sessao(
 ) -> None:
     """Conecta usando o login salvo pelo painel.
 
-    O painel e o executor usam o mesmo login. Quando a Web renova o acesso
-    primeiro, o código de renovação guardado aqui deixa de valer; nesse caso
-    seguimos com o acesso atual, que o painel mantém atualizado em disco.
+    Painel e executor compartilham o mesmo login, e o Supabase troca o código
+    de renovação a cada uso. Renovar sem necessidade invalidaria o código do
+    outro lado e derrubaria a sessão, então aqui só renovamos quando o acesso
+    atual está perto de vencer.
     """
-    try:
-        autenticacao = cliente.auth.refresh_session(
-            str(sessao["refresh_token"])
-        )
-        if not autenticacao.session:
-            raise RuntimeError("Sessão Supabase não renovada.")
-    except Exception:
+    atual = dict(sessao)
+    for tentativa in range(2):
+        if segundos_restantes(str(atual.get("access_token", ""))) > MARGEM_RENOVACAO:
+            cliente.auth.set_session(
+                str(atual["access_token"]), str(atual["refresh_token"])
+            )
+            return
+        try:
+            autenticacao = cliente.auth.refresh_session(
+                str(atual["refresh_token"])
+            )
+            if not autenticacao.session:
+                raise RuntimeError("Sessão Supabase não renovada.")
+        except Exception:
+            # O painel pode ter renovado primeiro: o arquivo tem o acesso novo.
+            do_disco = carregar_sessao() if tentativa == 0 else None
+            if do_disco and do_disco.get("access_token") != atual.get("access_token"):
+                atual = dict(do_disco)
+                continue
+            # Sem novidade em disco, o acesso atual ainda pode valer.
+            cliente.auth.set_session(
+                str(atual["access_token"]), str(atual["refresh_token"])
+            )
+            usuario = cliente.auth.get_user()
+            if not getattr(usuario, "user", None):
+                raise
+            return
         cliente.auth.set_session(
-            str(sessao["access_token"]), str(sessao["refresh_token"])
+            autenticacao.session.access_token,
+            autenticacao.session.refresh_token,
         )
-        usuario = cliente.auth.get_user()
-        if not getattr(usuario, "user", None):
-            raise
+        persistir("", autenticacao.session)
         return
-    cliente.auth.set_session(
-        autenticacao.session.access_token,
-        autenticacao.session.refresh_token,
-    )
-    persistir("", autenticacao.session)
+
+
+def _sessao_vencendo() -> bool:
+    """Indica que o acesso guardado está perto de vencer."""
+    sessao = carregar_sessao()
+    if not sessao:
+        return False
+    return segundos_restantes(str(sessao.get("access_token", ""))) <= MARGEM_RENOVACAO
 
 
 def descartar_cliente() -> None:

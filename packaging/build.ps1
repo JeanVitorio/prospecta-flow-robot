@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "1.0.31",
+    [string]$Version = "1.0.32",
     [switch]$SkipAppBuild,
     [switch]$SkipChrome,
     [switch]$SkipPortable,

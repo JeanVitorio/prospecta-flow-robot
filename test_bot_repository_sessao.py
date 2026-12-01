@@ -2,11 +2,24 @@
 
 from __future__ import annotations
 
+import base64
+import json
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
 
 import bot_repository
+
+
+def _token_valido(segundos: int) -> str:
+    """Monta um acesso com validade conhecida, no formato do Supabase."""
+    corpo = json.dumps({"sub": "abc", "exp": int(time.time()) + segundos})
+    partes = [
+        base64.urlsafe_b64encode(valor).decode("ascii").rstrip("=")
+        for valor in (b'{"alg":"HS256"}', corpo.encode("utf-8"), b"assinatura")
+    ]
+    return ".".join(partes)
 
 
 class ClienteFake:
@@ -89,6 +102,43 @@ class ObterClienteTest(unittest.TestCase):
                 bot_repository.obter_cliente()
             self.assertIsNotNone(bot_repository.obter_cliente())
         self.assertEqual(tentativas["total"], 2)
+
+    def test_acesso_valido_nao_renova_e_preserva_a_sessao_do_painel(self) -> None:
+        # Renovar sem necessidade invalidaria o código do painel e derrubaria
+        # o login dos dois lados.
+        chamadas = {"total": 0}
+
+        def renovar(_token):
+            chamadas["total"] += 1
+            raise AssertionError("não deveria renovar com acesso válido")
+
+        sessao = {**self.sessao, "access_token": _token_valido(3600)}
+        with mock.patch.object(
+            bot_repository, "carregar_sessao", return_value=sessao
+        ), self._supabase(renovar):
+            self.assertIsNotNone(bot_repository.obter_cliente())
+        self.assertEqual(chamadas["total"], 0)
+        self.assertEqual(
+            self.cliente.sessao_aplicada,
+            (sessao["access_token"], "refresh-123"),
+        )
+
+    def test_acesso_perto_de_vencer_e_renovado(self) -> None:
+        def renovar(_token):
+            return SimpleNamespace(
+                session=SimpleNamespace(
+                    access_token="novo-access", refresh_token="novo-refresh"
+                )
+            )
+
+        sessao = {**self.sessao, "access_token": _token_valido(60)}
+        with mock.patch.object(
+            bot_repository, "carregar_sessao", return_value=sessao
+        ), mock.patch.object(bot_repository, "salvar_sessao"), self._supabase(renovar):
+            self.assertIsNotNone(bot_repository.obter_cliente())
+        self.assertEqual(
+            self.cliente.sessao_aplicada, ("novo-access", "novo-refresh")
+        )
 
     def test_erro_401_descarta_o_cliente(self) -> None:
         bot_repository._cliente = object()
