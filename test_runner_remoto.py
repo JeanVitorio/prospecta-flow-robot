@@ -15,8 +15,11 @@ class RunnerRemotoTest(unittest.TestCase):
         runner.gateway_ativo = gateway_ativo
         runner.processos = MagicMock()
         runner.gateway = MagicMock()
-        runner.gateway.esta_ativo.return_value = gateway_ativo
+        runner.gateway.processo_vivo.return_value = gateway_ativo
+        runner.gateway.esta_saudavel.return_value = gateway_ativo
         runner.gateway.iniciar.return_value = gateway_ativo
+        runner.processos.possui_ativos.return_value = False
+        runner._falhas_gateway = 0
         runner._requisicoes_confirmadas = set()
         return runner
 
@@ -139,8 +142,8 @@ class RunnerRemotoTest(unittest.TestCase):
             "whatsapp_session_id": "sessao-web",
         }
         runner = self._runner(gateway_ativo=True)
-        # O serviço caiu depois da abertura do aplicativo.
-        runner.gateway.esta_ativo.return_value = False
+        # O processo do serviço morreu depois da abertura do aplicativo.
+        runner.gateway.processo_vivo.return_value = False
         runner.gateway.iniciar.return_value = True
 
         runner._processar_comandos_mensagens()
@@ -148,6 +151,36 @@ class RunnerRemotoTest(unittest.TestCase):
         runner.gateway.iniciar.assert_called_once_with()
         runner.processos.iniciar_mensagens.assert_called_once_with("campanha-web")
         confirmar.assert_called_once_with("bot-web", "req-web")
+
+    def test_servico_lento_nao_e_reiniciado_durante_a_conexao(self) -> None:
+        runner = self._runner(gateway_ativo=True)
+        # O serviço está vivo, só demorando: abrir o QR Code ocupa ele.
+        runner.gateway.esta_saudavel.return_value = False
+
+        for _ in range(3):
+            runner._garantir_gateway()
+
+        runner.gateway.parar.assert_not_called()
+        runner.gateway.iniciar.assert_not_called()
+
+    def test_servico_mudo_por_muito_tempo_e_reaberto(self) -> None:
+        runner = self._runner(gateway_ativo=True)
+        runner.gateway.esta_saudavel.return_value = False
+
+        for _ in range(8):
+            runner._garantir_gateway()
+
+        runner.gateway.iniciar.assert_called_once_with()
+
+    def test_agente_em_uso_impede_o_reinicio_do_servico(self) -> None:
+        runner = self._runner(gateway_ativo=True)
+        runner.gateway.esta_saudavel.return_value = False
+        runner.processos.possui_ativos.return_value = True
+
+        for _ in range(12):
+            runner._garantir_gateway()
+
+        runner.gateway.iniciar.assert_not_called()
 
 
 if __name__ == "__main__":

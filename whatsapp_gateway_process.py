@@ -15,6 +15,7 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 from app_paths import data_path, resource_path
+from whatsapp_gateway_client import publicar_endereco
 
 
 def _primeira_porta_livre(inicial: int, tentativas: int = 20) -> int:
@@ -96,7 +97,9 @@ class GatewayWhatsApp:
             if self.processo.poll() is not None:
                 self.log.error("O gateway WhatsApp encerrou durante a inicialização.")
                 return False
-            if self._saudavel():
+            if self._saudavel(timeout=1):
+                # Agentes já abertos leem daqui para achar a porta atual.
+                publicar_endereco(self.url, self.token)
                 self.log.info("Gateway WhatsApp local iniciado.")
                 return True
             time.sleep(0.5)
@@ -104,11 +107,13 @@ class GatewayWhatsApp:
         self.parar()
         return False
 
-    def esta_ativo(self) -> bool:
-        """Confere se o serviço continua de pé e respondendo."""
-        if self.processo is None or self.processo.poll() is not None:
-            return False
-        return self._saudavel()
+    def processo_vivo(self) -> bool:
+        """Informa apenas se o processo do serviço continua aberto."""
+        return self.processo is not None and self.processo.poll() is None
+
+    def esta_saudavel(self) -> bool:
+        """Confere se o serviço responde agora."""
+        return self.processo_vivo() and self._saudavel()
 
     def parar(self) -> None:
         if self.processo and self.processo.poll() is None:
@@ -122,13 +127,15 @@ class GatewayWhatsApp:
             self.arquivo_log.close()
             self.arquivo_log = None
 
-    def _saudavel(self) -> bool:
+    def _saudavel(self, timeout: float = 5) -> bool:
+        # Abrir uma sessão ocupa o serviço por alguns segundos: uma resposta
+        # lenta não pode ser confundida com serviço fora do ar.
         request = Request(
             f"{self.url}/health",
             headers={"Authorization": f"Bearer {self.token}"},
         )
         try:
-            with urlopen(request, timeout=1) as resposta:
+            with urlopen(request, timeout=timeout) as resposta:
                 return json.load(resposta).get("status") == "ok"
         except (URLError, TimeoutError, ValueError, OSError):
             return False

@@ -8,13 +8,43 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from app_paths import data_path
+
+# O runner publica aqui o endereço atual do serviço. Sem isso, um agente já
+# aberto continuaria chamando a porta antiga depois de o serviço reabrir.
+ARQUIVO_ENDERECO = ("dados_whatsapp", "gateway.json")
+
+
+def publicar_endereco(url: str, token: str) -> None:
+    """Grava o endereço atual do serviço para os agentes em execução."""
+    destino = data_path(*ARQUIVO_ENDERECO)
+    destino.write_text(
+        json.dumps({"url": url, "token": token}), encoding="utf-8"
+    )
+
+
+def _ler_endereco() -> dict[str, str]:
+    try:
+        dados = json.loads(data_path(*ARQUIVO_ENDERECO).read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return dados if isinstance(dados, dict) else {}
+
 
 class ClienteGateway:
     """Cliente HTTP restrito ao gateway local iniciado pelo runner."""
 
     def __init__(self) -> None:
-        self.url = os.getenv("WHATSAPP_GATEWAY_URL", "").rstrip("/")
-        self.token = os.getenv("WHATSAPP_GATEWAY_TOKEN", "")
+        self._carregar()
+
+    def _carregar(self) -> None:
+        publicado = _ler_endereco()
+        self.url = str(
+            publicado.get("url") or os.getenv("WHATSAPP_GATEWAY_URL", "")
+        ).rstrip("/")
+        self.token = str(
+            publicado.get("token") or os.getenv("WHATSAPP_GATEWAY_TOKEN", "")
+        )
         if not self.url or not self.token:
             raise RuntimeError("Gateway WhatsApp não foi iniciado pelo runner.")
 
@@ -40,6 +70,18 @@ class ClienteGateway:
         )
 
     def _post(self, caminho: str, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return self._chamar(caminho, payload)
+        except RuntimeError:
+            # O serviço pode ter reaberto em outra porta: recarrega e tenta
+            # mais uma vez antes de desistir.
+            endereco_anterior = (self.url, self.token)
+            self._carregar()
+            if (self.url, self.token) == endereco_anterior:
+                raise
+            return self._chamar(caminho, payload)
+
+    def _chamar(self, caminho: str, payload: dict[str, Any]) -> dict[str, Any]:
         request = Request(
             f"{self.url}{caminho}",
             data=json.dumps(payload).encode("utf-8"),

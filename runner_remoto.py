@@ -25,6 +25,8 @@ ERROR_ALREADY_EXISTS = 183
 # A Web considera o PC online com batidas recentes: o sinal vai em uma thread
 # própria para nenhuma consulta lenta deixar o computador sumir da lista.
 INTERVALO_HEARTBEAT = 30
+# Ciclos seguidos sem resposta do serviço do WhatsApp antes de reabri-lo.
+MAX_FALHAS_GATEWAY = 6
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(message)s",
@@ -54,6 +56,7 @@ class RunnerRemoto:
         self._requisicoes_confirmadas: set[str] = set()
         self.gateway = GatewayWhatsApp(LOG)
         self.gateway_ativo = False
+        self._falhas_gateway = 0
         self.atualizador = Atualizador(LOG)
         self._instalador_pendente = None
 
@@ -216,11 +219,34 @@ class RunnerRemoto:
         self._requisicoes_confirmadas.add(requisicao)
 
     def _garantir_gateway(self) -> None:
-        """Mantém o serviço do WhatsApp de pé entre um comando e outro."""
-        if self.gateway_ativo and self.gateway.esta_ativo():
+        """Religa o serviço do WhatsApp sem derrubar sessão em uso.
+
+        Ler o QR Code ocupa o serviço por vários segundos. Reiniciar nesse
+        momento mata a conexão que o usuário está fazendo, então só o processo
+        encerrado reinicia na hora; silêncio prolongado espera o agente parar.
+        """
+        if not self.gateway.processo_vivo():
+            self._falhas_gateway = 0
+            self._reabrir_gateway()
             return
+        if self.gateway.esta_saudavel():
+            self._falhas_gateway = 0
+            self.gateway_ativo = True
+            return
+        self._falhas_gateway += 1
+        if (
+            self._falhas_gateway < MAX_FALHAS_GATEWAY
+            or self.processos.possui_ativos()
+        ):
+            return
+        self._falhas_gateway = 0
+        self._reabrir_gateway()
+
+    def _reabrir_gateway(self) -> None:
         self.gateway.parar()
         self.gateway_ativo = self.gateway.iniciar()
+        if self.gateway_ativo:
+            LOG.info("Serviço do WhatsApp reaberto.")
 
     def _anunciar_conexao(self, session_id: str) -> None:
         """Mostra na Web que o pedido chegou, antes do QR Code aparecer."""

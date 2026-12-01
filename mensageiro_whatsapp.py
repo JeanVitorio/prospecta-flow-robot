@@ -21,6 +21,9 @@ DIAS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 # O banco pode demorar a responder. Gravar o andamento é informativo: falhar
 # nisso não pode derrubar um agente que está enviando normalmente.
 MAX_FALHAS_CONTROLE = 5
+# O serviço local pode levar alguns segundos para reabrir depois de uma queda.
+TENTATIVAS_CONEXAO = 10
+ESPERA_ENTRE_CONEXOES = 6
 
 
 class ParadaMensageiro(Exception):
@@ -60,7 +63,7 @@ class MensageiroWhatsApp:
     def executar(self) -> None:
         self._runtime("starting")
         try:
-            self.gateway.conectar(self.session_id)
+            self._conectar_com_tolerancia()
             self._aguardar_conexao()
             while True:
                 self._verificar_controle()
@@ -114,6 +117,32 @@ class MensageiroWhatsApp:
                 current_lead_id=None,
             )
             raise
+
+    def _conectar_com_tolerancia(self) -> None:
+        """O serviço local pode estar reabrindo: espera em vez de desistir."""
+        ultimo_erro: Exception | None = None
+        for tentativa in range(1, TENTATIVAS_CONEXAO + 1):
+            self._verificar_controle()
+            try:
+                self.gateway = ClienteGateway()
+                self.gateway.conectar(self.session_id)
+                return
+            except Exception as erro:
+                ultimo_erro = erro
+                self.log.warning(
+                    "Serviço do WhatsApp ainda não respondeu (%s/%s): %s",
+                    tentativa,
+                    TENTATIVAS_CONEXAO,
+                    erro,
+                )
+                self._runtime_periodico(
+                    "waiting_gateway", last_error=_mensagem_erro(erro)
+                )
+                self._esperar(ESPERA_ENTRE_CONEXOES)
+        raise RuntimeError(
+            "O serviço de WhatsApp deste computador não respondeu. "
+            "Feche e abra o LeadFlow e tente de novo."
+        ) from ultimo_erro
 
     def _aguardar_conexao(self) -> None:
         while True:

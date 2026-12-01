@@ -1,5 +1,5 @@
-#ifndef MyAppVersion
-  #define MyAppVersion "1.0.30"
+﻿#ifndef MyAppVersion
+  #define MyAppVersion "1.0.31"
 #endif
 
 #define MyAppName "LeadFlow"
@@ -37,7 +37,7 @@ WizardSmallImageFile=installer-small.bmp,installer-small-2x.bmp
 Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "Criar atalho na Área de Trabalho"; Flags: unchecked
+Name: "desktopicon"; Description: "Criar atalho na Ãrea de Trabalho"; Flags: unchecked
 Name: "autostart"; Description: "Iniciar o servidor com o Windows"; Flags: checkedonce
 
 [Files]
